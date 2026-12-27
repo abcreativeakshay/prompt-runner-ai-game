@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>PROMPT RUNNER — The AI Dungeon That Writes Itself</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}body{background:#0b0a12;color:#f5eedd;font-family:system-ui,Segoe UI,Roboto,sans-serif;overflow:hidden}
+#wrap{max-width:980px;margin:0 auto;padding:10px}
+header{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap}
+h1{font-size:26px;letter-spacing:1px}h1 span{color:#f2a93b}
+.sub{color:#b9b0a0;font-size:13px}
+#hud{display:flex;gap:14px;flex-wrap:wrap;margin:8px 0;font-weight:700}
+#hud b{color:#f2a93b}
+canvas{width:100%;height:auto;background:radial-gradient(circle at 50% 40%,#241d3a,#0b0a12 75%);border:2px solid #f2a93b;border-radius:14px;touch-action:none;display:block}
+#bar{display:flex;gap:8px;margin-top:10px}
+#prompt{flex:1;padding:13px;border-radius:10px;border:2px solid #554a7a;background:#17132a;color:#fff;font-size:16px;outline:none}
+#prompt:focus{border-color:#f2a93b}
+button{background:#f2a93b;color:#161210;border:0;padding:12px 16px;border-radius:10px;font-weight:800;cursor:pointer}
+button.ghost{background:#241d3a;color:#f5eedd;border:1px solid #554a7a}
+#log{height:74px;overflow:hidden;margin-top:8px;color:#cfc6b4;font-size:14px;line-height:1.45}
+#log div:first-child{color:#fff}
+.chips{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px}
+.chip{background:#241d3a;border:1px solid #554a7a;padding:7px 11px;border-radius:99px;cursor:pointer;font-size:13px}
+.chip:hover{border-color:#f2a93b}
+#overlay{position:fixed;inset:0;background:rgba(5,4,10,.88);display:flex;align-items:center;justify-content:center;z-index:5}
+.card{max-width:560px;margin:16px;background:#17132a;border:2px solid #f2a93b;border-radius:18px;padding:26px;text-align:center}
+.card h2{font-size:32px;margin-bottom:10px}.card p{color:#cfc6b4;line-height:1.6;margin:8px 0}
+.hidden{display:none!important}
+</style></head><body>
+<div id="wrap">
+<header><div><h1>PROMPT <span>RUNNER</span></h1><div class="sub">The AI dungeon that writes itself. Your words are weapons.</div></div>
+<div><button class="ghost" id="voiceBtn">🔊 Voice: OFF</button> <button class="ghost" id="restartBtn">Restart</button></div></header>
+<div id="hud"><div>❤️ HP <b id="hp">100</b></div><div>⭐ Score <b id="score">0</b></div><div>🌊 Wave <b id="wave">1</b></div><div>🧠 AI Director <b id="mood">calm</b></div><div>⚡ Energy <b id="energy">100</b></div></div>
+<canvas id="game" width="960" height="520"></canvas>
+<div class="chips" id="chips"></div>
+<div id="bar"><input id="prompt" placeholder="Type a prompt spell… fire dragon / ice storm / heal me / lightning shield" autocomplete="off"><button id="castBtn">CAST ✨</button></div>
+<div id="log"></div>
+<div class="sub">Move: WASD / arrows / drag on arena &nbsp;•&nbsp; Cast: type a prompt + Enter, or tap a chip &nbsp;•&nbsp; Creative prompts = stronger spells. The AI Director watches you and adapts.</div>
+</div>
+<div id="overlay"><div class="card"><h2>PROMPT <span style="color:#f2a93b">RUNNER</span></h2>
+<p>An AI Director generates every enemy, wave and story line — and adapts to how <b>you</b> play.</p>
+<p>🏃 Move with <b>WASD / arrows / touch drag</b><br>✨ Type prompt spells: <b>fire dragon</b>, <b>ice storm</b>, <b>heal me</b>, <b>lightning shield</b><br>🧠 Longer, creative, varied prompts hit harder. Repeating the same spell makes enemies resist it!</p>
+<button id="startBtn" style="font-size:18px;padding:14px 28px">▶ ENTER THE DUNGEON</button></div></div>
+<script>
+"use strict";
+const cvs=document.getElementById('game'),ctx=cvs.getContext('2d');
+const $=id=>document.getElementById(id);
+const W=960,H=520,rand=(a,b)=>a+Math.random()*(b-a),pick=a=>a[Math.floor(Math.random()*a.length)];
+const clamp=(v,a,b)=>Math.max(a,Math.min(b,v)),dist=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y);
+// ---------- In-browser AI: grammar + Markov-flavoured story generator ----------
+const NAME_A=['Glitch','Void','Neon','Quantum','Shadow','Pixel','Echo','Turbo','Crypto','Laser','Phantom','Turbo','Data','Rogue','Hyper'];
+const NAME_B=['Goblin','Wraith','Bot','Serpent','Knight','Imp','Golem','Specter','Drone','Mage','Beast','Worm','Titan','Sprite'];
+const TRAITS=['fast','armored','splitting','venomous','shielded','erratic','giant','swift'];
+const STORY=['The dungeon rewrites itself around {n}.','Sensors whisper: {n} approaches.','The Director smiles and spawns {n}.','Reality glitches — {n} materialises.','A new chapter begins: {n}.','The arena hums. {n} enters the story.'];
+const MOODS=['calm','curious','playful','aggressive','furious','adaptive'];
+function aiName(){return pick(NAME_A)+' '+pick(NAME_B)}
+// ---------- State ----------
+let S;
+function reset(){S={t:0,running:false,over:false,hp:100,energy:100,score:0,wave:1,kills:0,casts:0,hitsTaken:0,
+ player:{x:W/2,y:H/2,r:18,speed:3.4,shield:0},enemies:[],parts:[],floats:[],keys:{},touch:null,
+ spellUse:{},perf:[],mood:0,spawnT:0,waveLeft:0,shake:0};spawnWave();updateHUD();}
+function log(msg,say){const d=document.createElement('div');d.textContent=msg;const L=$('log');L.prepend(d);while(L.children.length>4)L.lastChild.remove();if(say&&voiceOn)speak(msg.replace(/[^\w\s.,!'-]/g,''));}
+// ---------- Adaptive difficulty (performance tracking) ----------
+function director(){ // returns difficulty multiplier from recent performance
+ const p=S.perf.slice(-12); if(!p.length)return 1;
+ const good=p.filter(x=>x>0).length/p.length; // kills/casts vs damage taken
+ S.mood=clamp(Math.floor(good*MOODS.length),0,MOODS.length-1);
+ return 0.75+good*0.9+(S.wave-1)*0.07;
+}
+function spawnWave(){const d=director();S.waveLeft=Math.round((4+S.wave*2)*d);S.spawnT=0;
+ log('🌊 Wave '+S.wave+' — AI Director is '+MOODS[S.mood]+'. '+S.waveLeft+' foes incoming.',true);updateHUD();}
+function spawnEnemy(){const d=director(),side=Math.floor(rand(0,4));
+ const e={x:side==0?20:side==1?W-20:rand(40,W-40),y:side==2?20:side==3?H-20:rand(40,H-40),
+  name:aiName(),trait:pick(TRAITS),hue:Math.floor(rand(0,360)),t:rand(0,9)};
+ e.r=e.trait=='giant'?34:e.trait=='swift'?13:rand(16,24);
+ e.maxhp=e.hp=Math.round((30+S.wave*9)*d*(e.trait=='armored'||e.trait=='giant'?1.9:1));
+ e.speed=rand(.7,1.25)*d*(e.trait=='fast'||e.trait=='swift'?1.7:e.trait=='giant'?.55:1);
+ e.dmg=Math.round(7*d*(e.trait=='giant'?2:1));e.shield=e.trait=='shielded'?40:0;
+ S.enemies.push(e);if(Math.random()<.45)log('👾 '+pick(STORY).replace('{n}',e.name+' ('+e.trait+')'));}
+// ---------- Prompt spell AI: semantic keyword scoring + creativity ----------
+const SCHOOLS=[
+ {k:['fire','flame','dragon','burn','lava','inferno','phoenix'],icon:'🔥',color:'#ff7a2f',name:'Fire'},
+ {k:['ice','frost','freeze','snow','storm','blizzard','cold'],icon:'❄️',color:'#6fd3ff',name:'Ice'},
+ {k:['lightning','thunder','electric','zap','storm','bolt'],icon:'⚡',color:'#ffe94a',name:'Lightning'},
+ {k:['heal','health','restore','life','cure','regen'],icon:'💚',color:'#5dff8a',name:'Heal',heal:true},
+ {k:['shield','protect','armor','barrier','guard'],icon:'🛡️',color:'#b49aff',name:'Shield',shield:true},
+ {k:['shadow','void','dark','death','curse','poison'],icon:'🌑',color:'#c05dff',name:'Shadow'},
+ {k:['earth','rock','quake','meteor','stone'],icon:'☄️',color:'#ffb36b',name:'Earth'},
+ {k:['water','wave','flood','tsunami','rain'],icon:'🌊',color:'#4ab8ff',name:'Water'}];
+function cast(raw){if(!S.running||S.over)return;const text=(raw||'').trim().toLowerCase();if(!text)return;
+ const words=text.split(/\s+/);let school=null,best=0;
+ for(const s of SCHOOLS){const m=s.k.filter(k=>text.includes(k)).length;if(m>best){best=m;school=s;}}
+ if(!school)school={icon:'✨',color:'#f2a93b',name:'Arcane'};
+ const used=S.spellUse[school.name]||0;S.spellUse[school.name]=used+1;
+ const creativity=clamp(words.length/5,0.5,1.8)+clamp(new Set(words).size/words.length,0,1)*0.5;
+ const resist=Math.pow(0.82,used); // AI learns your habits
+ const cost=clamp(10+words.length*2,12,30);
+ if(S.energy<cost){log('⚡ Not enough energy! Move and dodge to recharge.');return;}
+ S.energy-=cost;S.casts++;
+ const power=Math.round(26*creativity*resist*(best?1.25:0.8));
+ burst(S.player.x,S.player.y,school.color,26);
+ if(school.heal){const h=Math.round(power*0.9);S.hp=clamp(S.hp+h,0,100);float(S.player.x,S.player.y-30,'+'+h+' HP','#5dff8a');log('💚 "'+raw+'" heals '+h+' HP.');}
+ else if(school.shield){S.player.shield=clamp(S.player.shield+power,0,120);float(S.player.x,S.player.y-30,'🛡️ +'+power,'#b49aff');log('🛡️ "'+raw+'" raises a '+power+' shield.');}
+ else{let hit=0;const radius=150+power*2.2;
+  for(const e of S.enemies){if(dist(e,S.player)<radius){hit++;damage(e,power,school);}}
+  ring(S.player.x,S.player.y,radius,school.color);
+  log(school.icon+' "'+raw+'" — '+school.name+' blast '+power+' dmg, hit '+hit+' foe(s).'+(used>2?' Enemies resist '+school.name+' now — vary your prompts!':''),hit>=3);
+  S.perf.push(hit>0?1:-0.4);}
+ $('prompt').value='';updateHUD();}
+function damage(e,power,school){if(e.shield>0){const ab=Math.min(e.shield,power);e.shield-=ab;power-=ab;}
+ e.hp-=power;e.flash=6;float(e.x,e.y-e.r-6,'-'+power,school.color);burst(e.x,e.y,school.color,10);
+ if(school.name=='Ice')e.slow=140; if(school.name=='Shadow')e.poison=200;}
+function kill(e){S.kills++;const pts=50+S.wave*10+(e.trait=='giant'?150:0);S.score+=pts;S.perf.push(1);
+ float(e.x,e.y,'+'+pts,'#f2a93b');burst(e.x,e.y,'hsl('+e.hue+',90%,65%)',30);
+ if(e.trait=='splitting'&&e.r>15){for(let i=0;i<2;i++){const c=Object.assign({},e,{r:12,hp:e.maxhp/3,maxhp:e.maxhp/3,x:e.x+rand(-25,25),y:e.y+rand(-25,25),trait:'swift',name:e.name+' Jr'});S.enemies.push(c);}}
+ log('💥 '+e.name+' defeated! +'+pts);}
+function burst(x,y,color,n){for(let i=0;i<n;i++){const a=rand(0,6.28),s=rand(.6,4);S.parts.push({x,y,vx:Math.cos(a)*s,vy:Math.sin(a)*s,life:rand(18,42),color,r:rand(2,5)});}}
+function ring(x,y,r,color){S.parts.push({ring:true,x,y,r:10,maxr:r,life:16,color});}
+function float(x,y,text,color){S.floats.push({x,y,text,color,life:55});}
+// ---------- Voice (Web Speech API; ElevenLabs-ready hook) ----------
+let voiceOn=false;
+function speak(t){try{const u=new SpeechSynthesisUtterance(t);u.rate=1.05;u.pitch=.9;speechSynthesis.cancel();speechSynthesis.speak(u);}catch(e){}}
+// ElevenLabs hook: if a Creator code/API key is provided later, replace speak() with ElevenLabs TTS fetch.
+// ---------- Loop ----------
+function step(){if(!S.running)return;S.t++;
+ const p=S.player;let dx=(S.keys.d||S.keys.arrowright?1:0)-(S.keys.a||S.keys.arrowleft?1:0);
+ let dy=(S.keys.s||S.keys.arrowdown?1:0)-(S.keys.w||S.keys.arrowup?1:0);
+ if(S.touch){const d=Math.hypot(S.touch.x-p.x,S.touch.y-p.y);if(d>12){dx=(S.touch.x-p.x)/d;dy=(S.touch.y-p.y)/d;}}
+ const m=Math.hypot(dx,dy)||1;p.x=clamp(p.x+dx/m*p.speed,p.r,W-p.r);p.y=clamp(p.y+dy/m*p.speed,p.r,H-p.r);
+ S.energy=clamp(S.energy+0.22,0,100);
+ if(S.waveLeft>0&&--S.spawnT<=0){spawnEnemy();S.waveLeft--;S.spawnT=Math.max(22,70-S.wave*5);}
+ for(const e of S.enemies){e.t+=.05;if(e.flash>0)e.flash--;
+  if(e.poison>0){e.poison--;if(S.t%30==0)e.hp-=4;}
+  const d=dist(e,p)||1;let sp=e.speed*(e.slow>0?(e.slow--,.45):1);
+  let vx=(p.x-e.x)/d*sp,vy=(p.y-e.y)/d*sp;
+  if(e.trait=='erratic'){vx+=Math.sin(e.t*3)*1.4;vy+=Math.cos(e.t*2.6)*1.4;}
+  e.x+=vx;e.y+=vy;
+  if(d<e.r+p.r&&S.t%28==0){let dmg=e.dmg;if(p.shield>0){const ab=Math.min(p.shield,dmg);p.shield-=ab;dmg-=ab;}
+   if(dmg>0){S.hp-=dmg;S.hitsTaken++;S.perf.push(-1);S.shake=7;float(p.x,p.y-30,'-'+dmg+' HP','#ff5d5d');log('🩸 '+e.name+' hits you for '+dmg+'!');}}
+ }
+ S.enemies=S.enemies.filter(e=>{if(e.hp<=0){kill(e);return false;}return true;});
+ if(S.waveLeft==0&&S.enemies.length==0&&!S.over){S.wave++;S.score+=200;S.hp=clamp(S.hp+18,0,100);log('🏆 Wave cleared! +200, +18 HP. The Director adapts…',true);spawnWave();}
+ if(S.hp<=0&&!S.over){S.over=true;S.running=false;gameOver();}
+ updateHUD();draw();if(S.running)requestAnimationFrame(step);}
+function draw(){ctx.save();if(S.shake>0){ctx.translate(rand(-S.shake,S.shake),rand(-S.shake,S.shake));S.shake--;}
+ ctx.clearRect(-20,-20,W+40,H+40);
+ ctx.strokeStyle='rgba(242,169,59,.09)';for(let x=0;x<W;x+=48){ctx.beginPath();ctx.moveTo(x,0);ctx.lineTo(x,H);ctx.stroke();}
+ for(let y=0;y<H;y+=48){ctx.beginPath();ctx.moveTo(0,y);ctx.lineTo(W,y);ctx.stroke();}
+ for(const pt of S.parts){if(pt.ring){pt.r+=(pt.maxr-pt.r)*.3;ctx.strokeStyle=pt.color;ctx.lineWidth=4;ctx.beginPath();ctx.arc(pt.x,pt.y,pt.r,0,6.28);ctx.stroke();}
+  else{pt.x+=pt.vx;pt.y+=pt.vy;ctx.fillStyle=pt.color;ctx.beginPath();ctx.arc(pt.x,pt.y,pt.r,0,6.28);ctx.fill();}pt.life--;}
+ S.parts=S.parts.filter(p=>p.life>0);
+ for(const e of S.enemies){ctx.fillStyle=e.flash>0?'#fff':'hsl('+e.hue+',75%,55%)';
+  ctx.beginPath();ctx.arc(e.x,e.y,e.r,0,6.28);ctx.fill();
+  ctx.fillStyle='#0b0a12';const ex=(S.player.x-e.x),ey=(S.player.y-e.y),d=Math.hypot(ex,ey)||1;
+  ctx.beginPath();ctx.arc(e.x+ex/d*6-6,e.y+ey/d*6,e.r*.16,0,6.28);ctx.arc(e.x+ex/d*6+6,e.y+ey/d*6,e.r*.16,0,6.28);ctx.fill();
+  if(e.shield>0){ctx.strokeStyle='#b49aff';ctx.lineWidth=3;ctx.beginPath();ctx.arc(e.x,e.y,e.r+5,0,6.28);ctx.stroke();}
+  ctx.fillStyle='rgba(0,0,0,.55)';ctx.fillRect(e.x-e.r,e.y-e.r-13,e.r*2,6);
+  ctx.fillStyle='#5dff8a';ctx.fillRect(e.x-e.r,e.y-e.r-13,e.r*2*clamp(e.hp/e.maxhp,0,1),6);
+  ctx.fillStyle='#f5eedd';ctx.font='11px system-ui';ctx.textAlign='center';ctx.fillText(e.name,e.x,e.y+e.r+14);}
+ const p=S.player;if(p.shield>0){ctx.strokeStyle='rgba(180,154,255,.8)';ctx.lineWidth=3;ctx.beginPath();ctx.arc(p.x,p.y,p.r+9+Math.sin(S.t*.15)*2,0,6.28);ctx.stroke();}
+ ctx.fillStyle='#f2a93b';ctx.beginPath();ctx.arc(p.x,p.y,p.r,0,6.28);ctx.fill();
+ ctx.fillStyle='#161210';ctx.font='bold 19px system-ui';ctx.textAlign='center';ctx.fillText('🧙',p.x,p.y+7);
+ for(const f of S.floats){ctx.fillStyle=f.color;ctx.font='bold 16px system-ui';ctx.fillText(f.text,f.x,f.y);f.y-=.8;f.life--;}
+ S.floats=S.floats.filter(f=>f.life>0);ctx.restore();}
+function updateHUD(){$('hp').textContent=Math.max(0,Math.round(S.hp));$('score').textContent=S.score;$('wave').textContent=S.wave;$('energy').textContent=Math.round(S.energy);$('mood').textContent=MOODS[S.mood];}
+function gameOver(){log('💀 Game over! Score '+S.score+', wave '+S.wave+', kills '+S.kills+'.',true);
+ const o=$('overlay');o.classList.remove('hidden');
+ o.querySelector('.card').innerHTML='<h2>💀 THE DUNGEON WINS</h2><p>Score <b>'+S.score+'</b> • Wave <b>'+S.wave+'</b> • Kills <b>'+S.kills+'</b> • Prompts cast <b>'+S.casts+'</b></p><p>The AI Director learned your style. Come back with new words.</p><button onclick="location.reload()" style="font-size:18px;padding:14px 28px">↻ PLAY AGAIN</button>';}
+// ---------- Input ----------
+addEventListener('keydown',e=>{if(document.activeElement===$('prompt')){if(e.key=='Enter')cast($('prompt').value);return;}
+ S.keys[e.key.toLowerCase()]=true;if(e.key.startsWith('Arrow'))e.preventDefault();});
+addEventListener('keyup',e=>S.keys[e.key.toLowerCase()]=false);
+function pos(ev){const r=cvs.getBoundingClientRect(),t=ev.touches?ev.touches[0]:ev;return{x:(t.clientX-r.left)*W/r.width,y:(t.clientY-r.top)*H/r.height};}
+cvs.addEventListener('pointerdown',e=>S.touch=pos(e));cvs.addEventListener('pointermove',e=>{if(S.touch)S.touch=pos(e);});
+addEventListener('pointerup',()=>S.touch=null);
+$('castBtn').onclick=()=>cast($('prompt').value);
+$('restartBtn').onclick=()=>location.reload();
+$('voiceBtn').onclick=()=>{voiceOn=!voiceOn;$('voiceBtn').textContent='🔊 Voice: '+(voiceOn?'ON':'OFF');if(voiceOn)speak('Voice narration on. The dungeon is listening.');};
+const CHIPS=['fire dragon','ice storm','lightning bolt','heal me','shield barrier','shadow curse','meteor earth','tsunami wave'];
+for(const ch of CHIPS){const b=document.createElement('button');b.className='chip';b.textContent=ch;b.onclick=()=>cast(ch);$('chips').appendChild(b);}
+$('startBtn').onclick=()=>{$('overlay').classList.add('hidden');S.running=true;log('🧠 The AI Director awakens. Type a prompt spell!',true);requestAnimationFrame(step);$('prompt').focus();};
+reset();draw();
+</script></body></html>
